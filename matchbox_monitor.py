@@ -11,7 +11,7 @@ PIN = '110034'
 CATEGORY = 'https://www.firstcry.com/matchbox/5/0/161'
 STATE = Path(__file__).with_name('matchbox_state.json')
 MATCHBOX_NAME = r'\bmatchh?[\s-]*box\b'
-BRANDS = r'chevelle|el camino|firebird|trans am|volkswahen|dino 206|dino 246|shelby cobra|nissan|skyline|gt[ -]?r|porsche|bmw|pagani|ferrari|lamborghini|mclaren|mercedes|audi|toyota|honda|mazda|bugatti|koenigsegg|ford|aston martin|chevrolet|chevy|dodge|pontiac|cadillac|buick|plymouth|volkswagen|vw|subaru|mitsubishi|lotus|jaguar|land rover|range rover|jeep|renault|peugeot|fiat|alfa romeo|maserati|volvo|tesla|hyundai|kia|acura|lexus|datsun|lancia|mini cooper|gmc|ram|bentley|rolls royce|rimac|mcmurtry|polestar|rivian|holden|suzuki|isuzu|delorean|hummer|mercury|lincoln|chrysler|saleen|shelby|corvette|mustang|camaro|viper|nsx|supra|amg|mercedes[ -]benz|aston[ -]martin|rolls[ -]royce|mclaren|mc[ -]murtry|koenigsegg|koenigseg|lamborgini|porshe|porche|ferarri|ferrari|nismo|skoda|cupra|opel|vauxhall|saab|triumph|abarth|alpine|citroen|citroën|proton|perodua|tata|mahindra|lucid|hennessey|ssc|vector|de tomaso|detomaso|pininfarina|gordon murray|brabham|williams racing|red bull racing|haas f1|racing bulls|kick sauber|karma revero|karma|scania|man truck|freightliner|mack|kenworth|peterbilt|international harvester|daf|iveco|dacia|seat|vaz|lada|genesis|smart fortwo|bizzarrini|austin|morris|mg|geo metro|tvr|rover|de lorean|delorian|facel vega|studebaker|desoto|packard|hudson|oldsmobile|willys|erebus|caterham|fisker|bentley|jenson|jensen|bugatti tourbillon'
+BRANDS = r'chevelle|el camino|firebird|trans am|volkswahen|dino 206|dino 246|shelby cobra|nissan|skyline|gt[ -]?r|porsche|bmw|pagani|ferrari|lamborghini|mclaren|mercedes|audi|toyota|honda|mazda|bugatti|koenigsegg|ford|aston martin|chevrolet|chevy|dodge|pontiac|cadillac|buick|plymouth|volkswagen|vw|subaru|mitsubishi|lotus|jaguar|land rover|range rover|jeep|renault|peugeot|fiat|alfa romeo|maserati|volvo|tesla|hyundai|kia|acura|lexus|datsun|lancia|mini cooper|gmc|ram|bentley|rolls royce|rimac|mcmurtry|polestar|rivian|holden|suzuki|isuzu|delorean|hummer|mercury|lincoln|chrysler|saleen|shelby|corvette|mustang|camaro|viper|nsx|supra|amg|mercedes[ -]benz|aston[ -]martin|rolls[ -]royce|mclaren|mc[ -]murtry|koenigsegg|koenigseg|lamborgini|porshe|porche|ferarri|ferrari|nismo|skoda|cupra|opel|vauxhall|saab|triumph|abarth|alpine|citroen|citroën|proton|perodua|tata|mahindra|lucid|hennessey|ssc|vector|de tomaso|detomaso|pininfarina|gordon murray|brabham|williams racing|red bull racing|haas f1|racing bulls|kick sauber|karma revero|karma|scania|man truck|freightliner|mack|kenworth|peterbilt|international harvester|daf|iveco|dacia|seat|vaz|lada|genesis|smart fortwo|bizzarrini|austin|morris|mg|geo metro|tvr|rover|de lorean|delorian|facel vega|studebaker|desoto|packard|hudson|oldsmobile|willys|erebus|caterham|fisker|bentley|jenson|jensen|bugatti tourbillon|glickenhaus|scg'
 WATCHLIST = {
     '24961253': {'title': 'Matchbox Collectors Series 2026 Bugatti Tourbillon', 'url': 'https://www.firstcry.com/matchbox/matchhbox-collectors-series-2026-bugatti-tourbillon-die-cast-toy-car20-20/24961253/product-detail'},
 }
@@ -276,6 +276,14 @@ def main():
         state['initial_history']=json.loads(json.dumps(history))
         for record in history.values(): record['latest_result']='unconfirmed'
         state['matchbox_v1_initialized']=True
+    if not state.get('matchbox_v1_1_filter_refresh'):
+        # Previously excluded Glickenhaus groups should be reconsidered now,
+        # without resetting alert history or the rest of the catalogue.
+        for vid in ('24836301', '24836306'):
+            group = memberships.get(vid, vid)
+            relevance.pop(group, None)
+            checked_groups.pop(group, None)
+        state['matchbox_v1_1_filter_refresh'] = True
     quarantine=state.setdefault('url_quarantine',{})
     listings.update({k:v for k,v in catalog.items() if k not in listings and valid_product_url(v.get('url',''))})
     listings.update(WATCHLIST)
@@ -289,7 +297,7 @@ def main():
             item['url']=''
             if k in history: history[k]['latest_result']='unconfirmed'
     save(state)
-    logging.info('Matchbox tracker v1.0 (adapted from Hot Wheels v7.6; 1 worker)')
+    logging.info('Matchbox tracker v1.1 (adapted from Hot Wheels v7.6; 1 worker)')
     seen=set(); attempted=0; available=0; sold_out=0; unknown=0; excluded=0; failures=0; likely=0; invalid=0
     with sync_playwright() as p:
         browser=p.chromium.launch(headless=True)
@@ -400,6 +408,32 @@ def main():
                                 old['notified']=True; state['summary_alert_pending']=True
                     logging.info('Standalone %s %s %s',key,result['status'],result['title'])
                     failures=0; continue
+                # An out-of-stock selected variant can hide the PIN field.
+                # Try one visible, non-greyed eligible sibling using the normal UI.
+                if not pin_ok and time.monotonic()+12<deadline:
+                    anchor = next((vid for vid, row in rows.items()
+                                   if not row['unavailable'] and not row['active']
+                                   and eligible(row['title'])), None)
+                    if anchor:
+                        try:
+                            page.locator(f'.scrolling-wrapper .card-div img[src*="/{anchor}a."]').first.click(timeout=3000)
+                            page.wait_for_timeout(700)
+                            fresh = variants(page)
+                            if valid_product_url(page.url) and set(fresh)==set(rows) and fresh.get(anchor,{}).get('active'):
+                                pin_ok=set_pin(page)
+                                fresh = variants(page)
+                                if valid_product_url(page.url) and set(fresh)==set(rows):
+                                    rows=fresh
+                                else:
+                                    pin_ok=False
+                            logging.info('Sibling PIN check %s: confirmed=%s',anchor,pin_ok)
+                        except Exception as e:
+                            pin_ok=False
+                            logging.info('Sibling PIN check incomplete %s: %s',anchor,type(e).__name__)
+                if not valid_product_url(page.url) or set(variants(page)) != set(rows):
+                    logging.info('Group %s changed unexpectedly; skipping stock updates',key)
+                    unknown+=1
+                    continue
                 group=min(rows)
                 names=[r['title'] for r in rows.values() if eligible(r['title'])]
                 relevance[group]=('priority' if any(re.search(PRIORITY,n,re.I) for n in names) else 'licensed') if names else 'irrelevant'
@@ -421,9 +455,15 @@ def main():
                     if old and (not old.get('title') or norm(old['title'])!=norm(row['title'])):
                         old.clear()
                     old['title']=row['title']; old['checked']=time.time()
-                    if row['unavailable'] and pin_ok:
-                        old.update(status='out_of_stock',latest_result='out_of_stock',notified=False)
-                        sold_out+=1; logging.info('%s OUT OF STOCK %s',vid,row['title']); continue
+                    if row['unavailable']:
+                        if pin_ok:
+                            old.update(status='out_of_stock',latest_result='out_of_stock',notified=False)
+                            sold_out+=1; logging.info('%s OUT OF STOCK %s',vid,row['title'])
+                        else:
+                            old['latest_result']='likely_out_of_stock'
+                            likely+=1
+                            logging.info('%s LIKELY OUT OF STOCK (PIN unconfirmed) %s',vid,row['title'])
+                        continue
                     result=None
                     if not row['unavailable'] and pin_ok:
                         try:
